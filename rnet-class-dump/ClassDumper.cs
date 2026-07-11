@@ -597,12 +597,21 @@ namespace rnet_class_dump
                     warnings.Add($"C++ operator overloading method '{memberName}' is not supported.");
                 }
 
+                // Check for C++ internal methods with invalid C# identifier characters (e.g., backtick)
+                if (IsCppInternalMethod(memberName))
+                {
+                    warnings.Add($"C++ internal method '{memberName}' is not supported.");
+                }
+
                 if (warnings.Any())
                 {
                     List<string> newContent = new List<string>(memberLines.Count + 1);
                     string warning = string.Join(" ", warnings.Select(w => $"// WARNING: {w}"));
                     newContent.Add(warning);
-                    newContent.AddRange(memberLines.Select(line => "// " + line.TrimStart()));
+                    newContent.AddRange(memberLines.Select(line => {
+                        var trimmed = line.TrimStart();
+                        return trimmed.StartsWith("//") ? trimmed : "// " + trimmed;
+                    }));
 
                     // Properly comment out the entire content with consistent indentation
                     memberModel.Content = newContent.ToArray();
@@ -612,6 +621,15 @@ namespace rnet_class_dump
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Determines if a method name is a C++ internal method with invalid C# identifier characters
+        /// (e.g., names containing backticks like `default constructor closure')
+        /// </summary>
+        private bool IsCppInternalMethod(string methodName)
+        {
+            return !string.IsNullOrEmpty(methodName) && methodName.Contains('`');
         }
 
         /// <summary>
@@ -803,6 +821,13 @@ namespace rnet_class_dump
                 {
                     // It's a destructor
                     lines.Add("// Destructor (Not supported)");
+                    commentOutSignature = true;
+                }
+                // Catch C++ internal methods with invalid C# identifier characters (e.g., backtick).
+                // e.g., `default constructor closure', `scalar deleting destructor', etc.
+                else if (rttiMethod.Name.Contains('`'))
+                {
+                    lines.Add("// CppInternalMethod (Not supported)");
                     commentOutSignature = true;
                 }
                 // Catch C++ operator overloading methods.
