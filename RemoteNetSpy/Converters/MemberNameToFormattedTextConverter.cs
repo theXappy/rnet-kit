@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -17,21 +18,27 @@ namespace RemoteNetSpy.Converters
     /// 1. Member name/signature (string)
     /// 2. Member type (string) - "Method", "Field", "Property", etc.
     /// 
-    /// Returns a TextBlock with colored syntax for methods:
-    /// - Return types: Blue
+    /// Returns a TextBlock with colored syntax for methods, fields, and properties:
+        /// - Primitive types: Blue
+        /// - Class types: Green
     /// - Method names: Bright Yellow  
-    /// - Parameter types: Green
     /// - Parameter names: Gray
     /// - Non-methods: Default light gray
     /// </summary>
     public class MemberNameToFormattedTextConverter : IMultiValueConverter
     {
         // Visual Studio C# colors (approximation for dark theme)
-        private static readonly SolidColorBrush ReturnTypeBrush = new SolidColorBrush(Color.FromRgb(86, 156, 214)); // Blue
+        private static readonly SolidColorBrush PrimitiveTypeBrush = new SolidColorBrush(Color.FromRgb(86, 156, 214)); // Blue
+        private static readonly SolidColorBrush ClassTypeBrush = new SolidColorBrush(Color.FromRgb(78, 201, 176)); // Green
         private static readonly SolidColorBrush MethodNameBrush = new SolidColorBrush(Color.FromRgb(220, 220, 170)); // Bright Yellow
-        private static readonly SolidColorBrush ParameterTypeBrush = new SolidColorBrush(Color.FromRgb(78, 201, 176)); // Green
         private static readonly SolidColorBrush ParameterNameBrush = new SolidColorBrush(Color.FromRgb(156, 156, 156)); // Gray
         private static readonly SolidColorBrush DefaultBrush = new SolidColorBrush(Color.FromRgb(220, 220, 220)); // Light Gray
+        private static readonly HashSet<string> PrimitiveTypes = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "bool", "byte", "sbyte", "char", "decimal", "double", "float", "int", "uint",
+            "long", "ulong", "short", "ushort", "string", "object", "dynamic", "void",
+            "nint", "nuint"
+        };
 
         public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
         {
@@ -40,26 +47,28 @@ namespace RemoteNetSpy.Converters
                 return new TextBlock { Text = values[0]?.ToString() ?? "", Foreground = DefaultBrush };
             }
 
-            // Only colorize method signatures
-            if (memberType != "Method")
+            if (memberType == "Method")
             {
-                return new TextBlock { Text = name, Foreground = DefaultBrush };
-            }
+                // Check if this is a full signature or just a method name
+                if (name.Contains("(") && name.Contains(")"))
+                {
+                    // Full signature - colorize it
+                    return CreateColorizedMethod(name);
+                }
 
-            // Check if this is a full signature or just a method name
-            if (name.Contains("(") && name.Contains(")"))
-            {
-                // Full signature - colorize it
-                return CreateColorizedTextBlock(name);
-            }
-            else
-            {
                 // Just a method name - highlight it in yellow
                 return new TextBlock { Text = name, Foreground = MethodNameBrush };
             }
+
+            if (memberType == "Field" || memberType == "Property")
+            {
+                return CreateColoredFieldProp(name);
+            }
+
+            return new TextBlock { Text = name, Foreground = DefaultBrush };
         }
 
-        private TextBlock CreateColorizedTextBlock(string signature)
+        private TextBlock CreateColorizedMethod(string signature)
         {
             var textBlock = new TextBlock();
             
@@ -78,8 +87,8 @@ namespace RemoteNetSpy.Converters
             var methodName = match.Groups[2].Value;
             var parameters = match.Groups[3].Value.Trim();
 
-            // Add return type (blue)
-            textBlock.Inlines.Add(new Run(returnType) { Foreground = ReturnTypeBrush });
+            // Add return type
+            AppendColoredType(textBlock, returnType);
             textBlock.Inlines.Add(new Run(" "));
 
             // Add method name (bright yellow)
@@ -123,7 +132,7 @@ namespace RemoteNetSpy.Converters
                         var methodName = beforeParen.Substring(lastSpaceIndex + 1).Trim();
                         
                         // Color return type
-                        textBlock.Inlines.Add(new Run(returnType) { Foreground = ReturnTypeBrush });
+                        AppendColoredType(textBlock, returnType);
                         textBlock.Inlines.Add(new Run(" "));
                         
                         // Color method name
@@ -139,6 +148,26 @@ namespace RemoteNetSpy.Converters
             
             // If all else fails, just return as plain text
             textBlock.Inlines.Add(new Run(signature) { Foreground = DefaultBrush });
+            return textBlock;
+        }
+
+        private TextBlock CreateColoredFieldProp(string declaration)
+        {
+            var textBlock = new TextBlock();
+            var lastSpaceIndex = FindLastSpaceOutsideGenerics(declaration);
+
+            if (lastSpaceIndex <= 0 || lastSpaceIndex >= declaration.Length - 1)
+            {
+                textBlock.Inlines.Add(new Run(declaration) { Foreground = DefaultBrush });
+                return textBlock;
+            }
+
+            var typeText = declaration.Substring(0, lastSpaceIndex).Trim();
+            var memberName = declaration.Substring(lastSpaceIndex + 1).Trim();
+
+            AppendColoredType(textBlock, typeText);
+            textBlock.Inlines.Add(new Run(" "));
+            textBlock.Inlines.Add(new Run(memberName) { Foreground = DefaultBrush });
             return textBlock;
         }
 
@@ -169,7 +198,7 @@ namespace RemoteNetSpy.Converters
                 {
                     textBlock.Inlines.Add(new Run(", ") { Foreground = DefaultBrush });
                 }
-                
+
                 ColorizeParameter(textBlock, paramList[i].Trim());
             }
         }
@@ -236,8 +265,8 @@ namespace RemoteNetSpy.Converters
                 var paramType = match.Groups[1].Value;
                 var paramName = match.Groups[2].Value;
                 
-                // Color parameter type (green)
-                textBlock.Inlines.Add(new Run(paramType) { Foreground = ParameterTypeBrush });
+                // Color parameter type based on semantic kind
+                AppendColoredType(textBlock, paramType);
                 textBlock.Inlines.Add(new Run(" "));
                 
                 // Color parameter name (gray)
@@ -245,9 +274,45 @@ namespace RemoteNetSpy.Converters
             }
             else
             {
-                // No parameter name, just type (color as type)
-                textBlock.Inlines.Add(new Run(parameter) { Foreground = ParameterTypeBrush });
+                // No parameter name, just type (color by semantic kind)
+                AppendColoredType(textBlock, parameter);
             }
+        }
+
+        private void AppendColoredType(TextBlock textBlock, string typeText)
+        {
+            var current = "";
+
+            foreach (var c in typeText)
+            {
+                if (char.IsLetterOrDigit(c) || c == '_' || c == '`')
+                {
+                    current += c;
+                    continue;
+                }
+
+                FlushTypeToken(textBlock, current);
+                current = "";
+                textBlock.Inlines.Add(new Run(c.ToString()) { Foreground = DefaultBrush });
+            }
+
+            FlushTypeToken(textBlock, current);
+        }
+
+        private void FlushTypeToken(TextBlock textBlock, string token)
+        {
+            if (string.IsNullOrEmpty(token))
+            {
+                return;
+            }
+
+            var brush = IsPrimitiveTypeToken(token) ? PrimitiveTypeBrush : ClassTypeBrush;
+            textBlock.Inlines.Add(new Run(token) { Foreground = brush });
+        }
+
+        private bool IsPrimitiveTypeToken(string token)
+        {
+            return PrimitiveTypes.Contains(token) || token.EndsWith("?", StringComparison.Ordinal);
         }
 
         public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture)
