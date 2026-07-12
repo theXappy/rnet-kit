@@ -2,7 +2,7 @@
   "profiles": {
     "remotenet-trace": {
       "commandName": "Project",
-      "commandLineArgs": " -u -t Repro -i *!*.UwpPrintf"
+      "commandLineArgs": " -t wD -l \"C:\\git\\rnet-kit\\rnet-kit\\bin\\Debug\\net8.0\\NotificationSession_opt.flist\" -i Samsung.SamsungFlow.Notification.Receiver.FlowMessageReceiver.FromBuffer -i *.BinaryReader.ReadBytes"
     }
   }
 }

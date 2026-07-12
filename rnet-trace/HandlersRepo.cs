@@ -138,16 +138,25 @@ namespace RemotenetTrace
                             "using Pastel;\n" +
                             "using Color = System.Drawing.Color;\n\n";
 
+            int usingsLength = usings.Replace("\r\n", "\n").Length;
+
             string finalScript = usings + script;
 
             //Debug.WriteLine("Compiled handler:\n" + finalScript);
 
-            var compiledScript = CSharpScript.Create(
-                        code: finalScript,
-                        options: ScriptOptions.Default.WithReferences(references.ToArray()),
-                        globalsType: typeof(HandlerGlobals))
-                    .CreateDelegate();
-            return compiledScript;
+            try
+            {
+                var compiledScript = CSharpScript.Create(
+                            code: finalScript,
+                            options: ScriptOptions.Default.WithReferences(references.ToArray()),
+                            globalsType: typeof(HandlerGlobals))
+                        .CreateDelegate();
+                return compiledScript;
+            }
+            catch (CompilationErrorException cee)
+            {
+                throw ScriptCompilationException.FromCompilationError(cee, script, finalScript, usingsLength);
+            }
 
         }
     }
