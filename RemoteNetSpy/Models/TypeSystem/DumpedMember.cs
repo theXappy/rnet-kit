@@ -1,6 +1,8 @@
+using ICSharpCode.Decompiler.TypeSystem;
 using RemoteNET.Common;
 using RemoteNET.Internal.Reflection;
 using RemoteNET.Internal.Reflection.DotNet;
+using RnetKit.Common;
 using System.Diagnostics;
 using System.Reflection;
 
@@ -10,6 +12,7 @@ namespace RemoteNetSpy.Models;
 public class DumpedMember
 {
     public MemberInfo MemberInfo { get; set; }
+    private string _normalizedName;
 
     public DumpedMember(MemberInfo mi)
     {
@@ -30,5 +33,12 @@ public class DumpedMember
     }
 
     // This one has generic args normalized from [[System.Byte, ... ]] to <System.Byte>
-    public string NormalizedName => (MemberInfo as IRttiMethodBase)?.UndecoratedSignature ?? MemberInfo.Name;
+    public string NormalizedName
+    {
+        get
+        {
+            _normalizedName ??= TypeNameUtils.Normalize(MemberInfo);
+            return _normalizedName;
+        }
+    }
 }
