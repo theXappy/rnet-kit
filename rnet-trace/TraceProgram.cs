@@ -189,7 +189,48 @@ namespace QuickStart
                 Console.WriteLine(TypeNameUtils.Normalize(methodToHook));
             }
 
+            // Ensure disabled stubs exist for all hooked types
+            foreach (Type remoteType in methodsToHook
+                         .Select(method => method.DeclaringType)
+                         .Where(type => type != null)
+                         .GroupBy(type => type.FullName)
+                         .Select(group => group.First()))
+            {
+                FormattersRepo.EnsureDisabledStub(remoteType.FullName);
+            }
+            
+            // Load all active formatters from the formatters folder
+            foreach (string typeName in FormattersRepo.GetActiveFormatterTypeNames())
+            {
+                // Resolve the type
+                Type remoteType;
+                try
+                {
+                    var candidates = app.QueryTypes(typeName).ToList();
+                    if (candidates.Count == 0)
+                    {
+                        Console.WriteLine($"Failed to resolve type for formatter: (Class: {typeName}) - Type not found in target process");
+                        continue;
+                    }
+                    remoteType = app.GetRemoteType(candidates[0]);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Failed to resolve type for formatter: (Class: {typeName}) - {ex.Message}");
+                    continue;
+                }
 
+                if (remoteType is RemoteTypeBase remoteTypeBase && FormattersRepo.TryCreateFormatter(typeName, remoteTypeBase, out var formatter))
+                {
+                    remoteTypeBase.ToStringHook = formatter;
+                    Console.WriteLine($"Found Formatter: (Class: {typeName}) ");
+                }
+                else
+                {
+                    Console.Write($"Failed to create formatter: (Class: {typeName}) ");
+                    Console.WriteLine(TypeNameUtils.Normalize(remoteType));
+                }
+            }
             // Create local handler functions for all future hooks
             Dictionary<MethodBase, HooksPair> hookHandlers = CreateHookHandlers(methodsToHook, app);
 

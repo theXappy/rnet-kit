@@ -169,6 +169,86 @@ if (Instance != null)
 }
 ```
 
+## Formatter System
+
+Formatters are standalone C# scripts used to control how a specific remote type is displayed when its `ToString()` is needed.
+
+### What Are Formatters?
+
+A **formatter** is a C# script tied to one resolved remote type. It has access to:
+- The remote app instance
+- The remote type singleton for that type
+- The current `DynamicRemoteObject`
+- The type name used to identify the formatter
+
+**Tiny example:**
+```csharp
+$"{TypeName} (0x{Instance.__ro.RemoteToken:x16})"
+```
+
+### Where Formatters Are Stored
+
+Formatters are stored as plain text C# script files in the **`__rnet_formatters__/`** directory (created relative to the rnet-trace executable location).
+
+**File naming scheme:**
+```
+__rnet_formatters__/{sanitized_type_name}
+```
+
+For every resolved type, rnet-trace creates a disabled starter file first:
+```
+__rnet_formatters__/System_Text_StringBuilder.disabled
+```
+
+Remove the `.disabled` suffix to activate the formatter.
+
+Invalid filename characters (`.`, `:`, `(`, `)`, etc.) are replaced with underscores for safe filesystem storage.
+
+### Formatter Content
+
+Formatters are executable C# code snippets that return a string.
+
+#### Auto-Generated Formatters (Default)
+
+If a resolved type has no formatter file yet, rnet-trace generates a disabled template containing:
+
+1. **Documentation comments** listing all available global variables
+2. **A safe default expression** that identifies the type and instance token
+
+The file is created with a `.disabled` suffix so it is ignored until you choose to enable it.
+
+#### Custom Formatters
+
+You can edit any formatter file to customize how that type prints. Once enabled, it is used whenever `ToString()` is requested for that type through RemoteNET.
+
+### Available Variables in Formatters
+
+Every formatter script has access to the `FormatterGlobals` context:
+
+```csharp
+// The remote application instance
+public RemoteApp App { get; set; }
+
+// The remote type singleton for this formatter
+public RemoteTypeBase Type { get; set; }
+
+// The current remote object being formatted
+public dynamic Instance { get; set; }
+
+// The type name used to identify the formatter
+public string TypeName { get; set; }
+```
+
+### Example: Custom Formatter
+
+Here's a very small formatter for `System.Text.StringBuilder`:
+
+**File:** `__rnet_formatters__/System_Text_StringBuilder`
+
+```csharp
+$"StringBuilder len={Instance.Length}"
+```
+
 ## Usage Tips
 
 1. **Inspect Default Handlers** - After the first call to a hooked method, inspect the auto-generated handler in `__rnet_handlers__/` to understand the default template
@@ -185,6 +265,8 @@ if (Instance != null)
 | `TraceProgram.cs` | Entry point; parses CLI options, hooks methods, executes handlers |
 | `HandlersRepo.cs` | Manages handler retrieval, generation, and compilation using Roslyn |
 | `HandlerGlobals.cs` | Defines the global variables available to handler scripts |
+| `FormattersRepo.cs` | Manages formatter stub generation and compilation using Roslyn |
+| `FormatterGlobals.cs` | Defines the global variables available to formatter scripts |
 | `TraceContext.cs` | Encapsulates metadata about the hooked method call |
 | `CSharpStringsConverter.cs` | Utility for converting C# string representations |
 
