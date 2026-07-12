@@ -61,8 +61,6 @@ namespace RemoteNetSpy.Controls
             FindHeapInstancesButtonClicked(null, null);
         }
 
-
-
         private async Task LoadTypeMembersAsync(string typeFullName)
         {
             List<DumpedMember> dumpedMembers = await Task.Run(
