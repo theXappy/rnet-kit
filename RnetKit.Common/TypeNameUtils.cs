@@ -1,6 +1,5 @@
 ﻿using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
-using System.Text.RegularExpressions;
 using RemoteNET.Common;
 using RemoteNET.Internal.Reflection;
 
@@ -124,21 +123,119 @@ namespace RnetKit.Common
         public static string Normalize(string mangledName)
         {
             if (!mangledName.Contains('`'))
-                return mangledName;
+                return NormalizeSimpleTypeName(mangledName);
 
-            // Use a regular expression to match and replace the extra type information
-            string parsedFullName = Regex.Replace(mangledName, @",\s*[^,]+\s*,\s*Version=\d+\.\d+\.\d+\.\d+\s*,\s*Culture=\w+\s*,\s*PublicKeyToken=\w+", "");
+            return NormalizeMangledType(mangledName);
+        }
 
-            // Use another regular expression to match and replace the square brackets
-            parsedFullName = parsedFullName.Replace("[[", "<");
-            parsedFullName = parsedFullName.Replace("]]", ">");
-            parsedFullName = Regex.Replace(parsedFullName, @"<([^<>]*)\],\[([^<>]*)>", "<$1, $2>");
+        private static string NormalizeMangledType(string mangledName)
+        {
+            // Examples:
+            // System.Threading.Tasks.Task`1[[System.Boolean, System.Private.CoreLib]] -> System.Threading.Tasks.Task<bool>
+            // System.Collections.Generic.List`1[[System.Byte[], System.Private.CoreLib]] -> System.Collections.Generic.List<byte[]>
+            // System.Collections.Generic.Dictionary`2[[System.String, System.Private.CoreLib],[System.Int32, System.Private.CoreLib]] -> System.Collections.Generic.Dictionary<string, int>
+            int genericStart = mangledName.IndexOf("[[", StringComparison.Ordinal);
+            if (genericStart == -1)
+                return NormalizeSimpleTypeName(mangledName);
 
-            // Use another regular expression to match and remove the backtick and number after it
-            parsedFullName = Regex.Replace(parsedFullName, @"\`\d", "");
+            int typeEnd = genericStart;
+            int backtickIndex = mangledName.IndexOf('`');
+            if (backtickIndex != -1)
+                typeEnd = backtickIndex;
+            string typeName = mangledName.Substring(0, typeEnd);
 
-            // Output the parsed full name of the generic type, which should be "System.Collections.Generic.List<System.Threading.Tasks.Task<System.Collections.Generic.Dictionary<System.Int32, System.String>>>"
-            return parsedFullName;
+            int genericEnd = mangledName.LastIndexOf("]]", StringComparison.Ordinal);
+            if (genericEnd == -1 || genericEnd <= genericStart)
+                return NormalizeSimpleTypeName(typeName);
+
+            string genericArguments = mangledName.Substring(genericStart + 2, genericEnd - (genericStart + 2));
+            List<string> normalizedArgs = SplitTopLevelGenericArguments(genericArguments)
+                .Select(NormalizeGenericArgument)
+                .ToList();
+
+            string suffix = mangledName.Substring(genericEnd + 2);
+            return $"{NormalizeSimpleTypeName(typeName)}<{string.Join(", ", normalizedArgs)}>{suffix}";
+        }
+
+        private static List<string> SplitTopLevelGenericArguments(string genericArguments)
+        {
+            List<string> args = new List<string>();
+            int depth = 0;
+            int argStart = 0;
+
+            for (int i = 0; i < genericArguments.Length; i++)
+            {
+                char c = genericArguments[i];
+                if (c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ']')
+                {
+                    depth--;
+                    if (depth == 0 && i + 2 < genericArguments.Length && genericArguments[i + 1] == ',' && genericArguments[i + 2] == '[')
+                    {
+                        args.Add(genericArguments.Substring(argStart, i - argStart));
+                        argStart = i + 3;
+                    }
+                }
+            }
+
+            if (argStart < genericArguments.Length)
+                args.Add(genericArguments.Substring(argStart));
+
+            return args;
+        }
+
+        private static string NormalizeGenericArgument(string argument)
+        {
+            string trimmed = argument.Trim();
+            int assemblySeparator = FindTopLevelAssemblySeparator(trimmed);
+            if (assemblySeparator != -1)
+                trimmed = trimmed.Substring(0, assemblySeparator);
+            return Normalize(trimmed);
+        }
+
+        private static int FindTopLevelAssemblySeparator(string typeArgument)
+        {
+            int depth = 0;
+            for (int i = 0; i < typeArgument.Length; i++)
+            {
+                char c = typeArgument[i];
+                if (c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ']')
+                {
+                    depth--;
+                }
+                else if (c == ',' && depth == 0)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static string NormalizeSimpleTypeName(string typeName)
+        {
+            return typeName
+                .Replace("System.Int16", "short")
+                .Replace("System.UInt16", "ushort")
+                .Replace("System.Int32", "int")
+                .Replace("System.UInt32", "uint")
+                .Replace("System.Int64", "long")
+                .Replace("System.UInt64", "ulong")
+                .Replace("System.Double", "double")
+                .Replace("System.Single", "float")
+                .Replace("System.Decimal", "decimal")
+                .Replace("System.String", "string")
+                .Replace("System.Byte", "byte")
+                .Replace("System.Char", "char")
+                .Replace("System.Boolean", "bool")
+                .Replace("System.Object", "object")
+                .Replace("System.Void", "void");
         }
 
         /// <summary>
