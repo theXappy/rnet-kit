@@ -72,6 +72,11 @@
                                     </Grid>
                                 </Button.Content>
                             </Button>
+                            <ToggleButton x:Name="trailingReturnTypeToggle" DockPanel.Dock="Right" MinHeight="22" Margin="2,0" Padding="4,0"
+                                          IsChecked="{Binding UseTrailingReturnTypeSyntax}"
+                                          ToolTip="Toggle trailing return type syntax (func(params) -> retType)"
+                                          Content="->"
+                                          Style="{DynamicResource {x:Static ToolBar.ToggleButtonStyleKey}}"/>
                             <Button x:Name="traceMethodButton" MinHeight="22" Padding="0" DockPanel.Dock="Right" Margin="2,0" Click="traceMethodButton_Click" >
                                 <Button.Content>
                                     <Grid Width="24" Height="24">
@@ -100,10 +105,11 @@
                                 <!-- Updated to use the formatted text converter -->
                                 <ContentPresenter MouseDown="MemberListItemMouseDown">
                                     <ContentPresenter.Content>
-                                        <MultiBinding Converter="{StaticResource memberNameToFormattedTextConverter}">
-                                            <Binding Path="NormalizedName"/>
-                                            <Binding Path="MemberType"/>
-                                        </MultiBinding>
+                                <MultiBinding Converter="{StaticResource memberNameToFormattedTextConverter}">
+                                    <Binding Path="NormalizedName"/>
+                                    <Binding Path="MemberType"/>
+                                    <Binding Path="IsChecked" Source="{x:Reference trailingReturnTypeToggle}"/>
+                                </MultiBinding>
                                     </ContentPresenter.Content>
                                     <ContentPresenter.ContextMenu>
                                         <ContextMenu>
