@@ -41,4 +41,6 @@ public class DumpedMember
             return _normalizedName;
         }
     }
+
+    public string ComparableName => MemberInfo.Name;
 }

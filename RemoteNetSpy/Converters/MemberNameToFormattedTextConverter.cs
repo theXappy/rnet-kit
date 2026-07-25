@@ -14,16 +14,17 @@ namespace RemoteNetSpy.Converters
     /// Multi-value converter that colorizes method signatures with Visual Studio-like syntax highlighting.
     /// Used in both ObjectViewerControl (for member grid) and TypeView (for members list).
     /// 
-    /// Takes two inputs:
+    /// Takes three inputs:
     /// 1. Member name/signature (string)
     /// 2. Member type (string) - "Method", "Field", "Property", etc.
+    /// 3. Use trailing return type syntax (bool) - optional, default false
     /// 
     /// Returns a TextBlock with colored syntax for methods, fields, and properties:
         /// - Primitive types: Blue
         /// - Class types: Green
     /// - Method names: Bright Yellow  
     /// - Parameter names: Gray
-    /// - Non-methods: Default light gray
+    /// - Non-members: Default light gray
     /// </summary>
     public class MemberNameToFormattedTextConverter : IMultiValueConverter
     {
@@ -33,6 +34,7 @@ namespace RemoteNetSpy.Converters
         private static readonly SolidColorBrush MethodNameBrush = new SolidColorBrush(Color.FromRgb(220, 220, 170)); // Bright Yellow
         private static readonly SolidColorBrush ParameterNameBrush = new SolidColorBrush(Color.FromRgb(156, 156, 156)); // Gray
         private static readonly SolidColorBrush DefaultBrush = new SolidColorBrush(Color.FromRgb(220, 220, 220)); // Light Gray
+        private static readonly SolidColorBrush ArrowBrush = new SolidColorBrush(Color.FromRgb(156, 156, 156)); // Gray for the -> arrow
         private static readonly HashSet<string> PrimitiveTypes = new HashSet<string>(StringComparer.Ordinal)
         {
             "bool", "byte", "sbyte", "char", "decimal", "double", "float", "int", "uint",
@@ -47,13 +49,16 @@ namespace RemoteNetSpy.Converters
                 return new TextBlock { Text = values[0]?.ToString() ?? "", Foreground = DefaultBrush };
             }
 
+            // Determine if trailing return type syntax is requested (3rd binding value)
+            bool useTrailingReturnType = values.Length >= 3 && values[2] is bool trailing && trailing;
+
             if (memberType == "Method")
             {
                 // Check if this is a full signature or just a method name
                 if (name.Contains("(") && name.Contains(")"))
                 {
                     // Full signature - colorize it
-                    return CreateColorizedMethod(name);
+                    return CreateColorizedMethod(name, useTrailingReturnType);
                 }
 
                 // Just a method name - highlight it in yellow
@@ -68,7 +73,7 @@ namespace RemoteNetSpy.Converters
             return new TextBlock { Text = name, Foreground = DefaultBrush };
         }
 
-        private TextBlock CreateColorizedMethod(string signature)
+        private TextBlock CreateColorizedMethod(string signature, bool useTrailingReturnType)
         {
             var textBlock = new TextBlock();
             
@@ -80,36 +85,64 @@ namespace RemoteNetSpy.Converters
             if (!match.Success)
             {
                 // Try a more flexible pattern for complex signatures
-                return CreateFallbackColorizedTextBlock(signature);
+                return CreateFallbackColorizedTextBlock(signature, useTrailingReturnType);
             }
 
             var returnType = match.Groups[1].Value.Trim();
             var methodName = match.Groups[2].Value;
             var parameters = match.Groups[3].Value.Trim();
 
-            // Add return type
-            AppendColoredType(textBlock, returnType);
-            textBlock.Inlines.Add(new Run(" "));
-
-            // Add method name (bright yellow)
-            textBlock.Inlines.Add(new Run(methodName) { Foreground = MethodNameBrush });
-
-            // Add opening parenthesis
-            textBlock.Inlines.Add(new Run("(") { Foreground = DefaultBrush });
-
-            // Parse and colorize parameters
-            if (!string.IsNullOrEmpty(parameters))
+            if (useTrailingReturnType)
             {
-                ColorizeParameters(textBlock, parameters);
-            }
+                // Trailing return type syntax: method_name(params...) -> return_type
+                // Add method name (bright yellow)
+                textBlock.Inlines.Add(new Run(methodName) { Foreground = MethodNameBrush });
 
-            // Add closing parenthesis
-            textBlock.Inlines.Add(new Run(")") { Foreground = DefaultBrush });
+                // Add opening parenthesis
+                textBlock.Inlines.Add(new Run("(") { Foreground = DefaultBrush });
+
+                // Parse and colorize parameters
+                if (!string.IsNullOrEmpty(parameters))
+                {
+                    ColorizeParameters(textBlock, parameters);
+                }
+
+                // Add closing parenthesis
+                textBlock.Inlines.Add(new Run(")") { Foreground = DefaultBrush });
+
+                // Add arrow
+                textBlock.Inlines.Add(new Run(" -> ") { Foreground = ArrowBrush });
+
+                // Add return type
+                AppendColoredType(textBlock, returnType);
+            }
+            else
+            {
+                // Traditional syntax: return_type method_name(params...)
+                // Add return type
+                AppendColoredType(textBlock, returnType);
+                textBlock.Inlines.Add(new Run(" "));
+
+                // Add method name (bright yellow)
+                textBlock.Inlines.Add(new Run(methodName) { Foreground = MethodNameBrush });
+
+                // Add opening parenthesis
+                textBlock.Inlines.Add(new Run("(") { Foreground = DefaultBrush });
+
+                // Parse and colorize parameters
+                if (!string.IsNullOrEmpty(parameters))
+                {
+                    ColorizeParameters(textBlock, parameters);
+                }
+
+                // Add closing parenthesis
+                textBlock.Inlines.Add(new Run(")") { Foreground = DefaultBrush });
+            }
 
             return textBlock;
         }
 
-        private TextBlock CreateFallbackColorizedTextBlock(string signature)
+        private TextBlock CreateFallbackColorizedTextBlock(string signature, bool useTrailingReturnType)
         {
             var textBlock = new TextBlock();
             
@@ -131,15 +164,34 @@ namespace RemoteNetSpy.Converters
                         var returnType = beforeParen.Substring(0, lastSpaceIndex).Trim();
                         var methodName = beforeParen.Substring(lastSpaceIndex + 1).Trim();
                         
-                        // Color return type
-                        AppendColoredType(textBlock, returnType);
-                        textBlock.Inlines.Add(new Run(" "));
-                        
-                        // Color method name
-                        textBlock.Inlines.Add(new Run(methodName) { Foreground = MethodNameBrush });
-                        
-                        // Color parameters
-                        ColorizeParametersPart(textBlock, afterParen);
+                        if (useTrailingReturnType)
+                        {
+                            // Trailing return type syntax
+                            // Color method name
+                            textBlock.Inlines.Add(new Run(methodName) { Foreground = MethodNameBrush });
+                            
+                            // Color parameters
+                            ColorizeParametersPart(textBlock, afterParen);
+                            
+                            // Add arrow
+                            textBlock.Inlines.Add(new Run(" -> ") { Foreground = ArrowBrush });
+                            
+                            // Color return type
+                            AppendColoredType(textBlock, returnType);
+                        }
+                        else
+                        {
+                            // Traditional syntax
+                            // Color return type
+                            AppendColoredType(textBlock, returnType);
+                            textBlock.Inlines.Add(new Run(" "));
+                            
+                            // Color method name
+                            textBlock.Inlines.Add(new Run(methodName) { Foreground = MethodNameBrush });
+                            
+                            // Color parameters
+                            ColorizeParametersPart(textBlock, afterParen);
+                        }
                         
                         return textBlock;
                     }

@@ -12,6 +12,7 @@ public class TypeViewState : INotifyPropertyChanged
     private bool _isHeapSearchInProgress;
     private IEnumerable _heapInstancesSource;
     private DumpedTypeModel _typeModel;
+    private static bool _useTrailingReturnTypeSyntax;
 
     public DumpedTypeModel TypeModel
     {
@@ -41,6 +42,12 @@ public class TypeViewState : INotifyPropertyChanged
                 OnPropertyChanged(nameof(ShouldShowHeapInstancesOverlay));
             }
         }
+    }
+
+    public bool UseTrailingReturnTypeSyntax
+    {
+        get => _useTrailingReturnTypeSyntax;
+        set => SetField(ref _useTrailingReturnTypeSyntax, value);
     }
 
     public bool ShouldShowHeapInstancesOverlay
