@@ -1,10 +1,13 @@
-﻿using System.Diagnostics;
-using System.Drawing;
-using System.Reflection;
-using Microsoft.CodeAnalysis;
+﻿using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Scripting;
 using Microsoft.CodeAnalysis.Scripting;
 using Microsoft.CSharp.RuntimeBinder;
+using ScubaDiver.API.Hooking;
+using System.Diagnostics;
+using System.Drawing;
+using System.Reflection;
+using System.Xml;
+using static Vanara.PInvoke.Ws2_32;
 using Color = System.Drawing.Color;
 
 namespace RemotenetTrace
@@ -41,17 +44,13 @@ namespace RemotenetTrace
                 ;
         }
 
-        private static CSharpStringsConverter _converter = new();
-
-        public static string Get(string className, string methodName, bool isStatic, int numArgs)
+        public static string Get(string className, string methodName, bool isStatic, int numArgs, HarmonyPatchPosition pos)
         {
             string script = "";
-            string uniqueId= $"{className}!{methodName}!{numArgs}";
-            // Sanitize path
-            string path = "__rnet_handlers__/" + string.Join("", uniqueId.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
-            if (File.Exists(path))
+
+            if (TryGetScriptFromDisk(className, methodName, numArgs, pos, out string scriptFromDisk))
             {
-                script = File.ReadAllText(path);
+                script = scriptFromDisk;
             }
             else
             {
@@ -61,6 +60,8 @@ namespace RemotenetTrace
                 script += "// Context: TraceContext instance\n";
                 script += "// Instance: dynamic instance of the hooked class\n";
                 script += "// Args: dynamic array of method arguments\n";
+                if (pos == HarmonyPatchPosition.Postfix)
+                    script += "// ReturnValue: the return value from the hooked method\n";
                 script += "// Output: StringBuilder for appending output\n";
                 script += "// TraceContext fields and properties:\n";
                 script += "// - StackTrace: string\n";
@@ -72,38 +73,102 @@ namespace RemotenetTrace
                 script += "// - Type: string\n";
                 script += "// - Name: string\n\n";
 
-                script += "Output.Append($\"{Convert.ToInt32((DateTime.Now - Context.StartTime).TotalMilliseconds)} ms  \");\r\n";
-                script += "Output.Append($\"[Class: {Context.ClassName}] \".Pastel(Color.FromArgb(78, 201, 176)));\r\n";
-                script += "Output.Append($\"{Context.MethodName}\".Pastel(Color.FromArgb(220, 220, 170)));\r\n";
-                script += "Output.AppendLine($\"({Context.PrettyParametersList()})\".Pastel(Color.FromArgb(220, 220, 170)));\r\n";
-                // Print instance (this/self) - if the method is not static
-                if (!isStatic)
-                {
-                    script += "Output.AppendLine($\"\\tInstance:\");\r\n";
-                    script += $"Output.Append($\"\\t\\t [-] this = \");\r\n";
-                    script += "try {\r\n";
-                    script += $"\tOutput.AppendLine((Instance?.ToString() ?? \"null\"));\r\n";
-                    script += "} catch (Exception ex) {\r\n";
-                    script += "\tOutput.AppendLine($\"(!) Error reading instance: {ex}\");\r\n";
-                    script += "}\r\n";
-                }
-                // Print arguments
-                if (numArgs != 0)
-                    script += "Output.AppendLine($\"\\tArguments:\");\r\n";
-                for (int i = 0; i < numArgs; i++)
-                {
-                    script += $"Output.Append($\"\\t\\t [{i}] {{Context.Parameters[{i}].Name}} = \");\r\n";
-                    script +=  "try {\r\n";
-                    script += $"\tOutput.AppendLine((Args[{i}]?.ToString() ?? \"null\"));\r\n";
-                    script +=  "} catch (Exception ex) {\r\n";
-                    script +=  "\tOutput.AppendLine($\"(!) Error reading parameter: {ex}\");\r\n";
-                    script +=  "}\r\n";
-                }
-                //script += "Output.AppendLine();\r\n";
+                if (pos == HarmonyPatchPosition.Prefix)
+                    script = CreateDefaultPreScript(isStatic, numArgs, script);
+                else if (pos == HarmonyPatchPosition.Postfix)
+                    script = CreateDefaultPostScript(isStatic, numArgs, script);
+                else
+                    throw new NotSupportedException("Position for hook most be etiher Prefix or Postfix");
 
-                if (!Directory.Exists("__rnet_handlers__"))
-                    Directory.CreateDirectory("__rnet_handlers__");
-                File.WriteAllText(path, script);
+                SaveScriptToDisk(className, methodName, numArgs, pos, script);
+            }
+
+            return script;
+        }
+
+        private static bool TryGetScriptFromDisk(string className, string methodName, int numArgs, HarmonyPatchPosition pos, out string scriptFromDisk)
+        {
+            string[] uniqueIds = {
+                $"{className}!{methodName}!{numArgs}",
+                $"{className}!{methodName}!~",
+                $"{className}!~",
+                $"~!{methodName}!~",
+                $"~!~",
+            };
+
+            foreach (string uniqueId in uniqueIds)
+            {
+                // Sanitize path
+                string sanitizedUniqueID = string.Join("", uniqueId.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+                string path = "__rnet_handlers__/" + sanitizedUniqueID + "_" + pos;
+                if (File.Exists(path))
+                {
+                    scriptFromDisk = File.ReadAllText(path);
+                    return true;
+                }
+            }
+            scriptFromDisk = null;
+            return false;
+        }
+
+        private static void SaveScriptToDisk(string className, string methodName, int numArgs, HarmonyPatchPosition pos, string script)
+        {
+            if (!Directory.Exists("__rnet_handlers__"))
+                Directory.CreateDirectory("__rnet_handlers__");
+
+            string uniqueId = $"{className}!{methodName}!{numArgs}";
+
+            // Sanitize path
+            string sanitizedUniqueID = string.Join("", uniqueId.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            string path = "__rnet_handlers__/" + sanitizedUniqueID + "_" + pos;
+            File.WriteAllText(path, script);
+        }
+
+        private static string CreateDefaultPostScript(bool isStatic, int numArgs, string script)
+        {
+            // Prepare RetValue print
+            string retValueLine = null;
+            script += "if (ReturnValue != null)\r\n";
+            script += "{\r\n";
+            script += "\tOutput.Append($\"\\tReturn Value:\");\r\n";
+            script += "\ttry {\r\n";
+            script += "\t\tOutput.AppendLine((ReturnValue?.ToString() ?? \"null\"));\r\n";
+            script += "\t} catch (Exception ex) {\r\n";
+            script += "\t\tOutput.AppendLine($\"(!) Error reading return value: {ex}\");\r\n";
+            script += "\t}\r\n";
+            script += "}";
+
+            return script;
+        }
+
+        private static string CreateDefaultPreScript(bool isStatic, int numArgs, string script)
+        {
+            script += "Output.Append($\"{Convert.ToInt32((DateTime.Now - Context.StartTime).TotalMilliseconds)} ms  \");\r\n";
+            script += "Output.Append($\"[Class: {Context.ClassName}] \".Pastel(Color.FromArgb(78, 201, 176)));\r\n";
+            script += "Output.Append($\"{Context.MethodName}\".Pastel(Color.FromArgb(220, 220, 170)));\r\n";
+            script += "Output.AppendLine($\"({Context.PrettyParametersList()})\".Pastel(Color.FromArgb(220, 220, 170)));\r\n";
+            // Print instance (this/self) - if the method is not static
+            if (!isStatic)
+            {
+                script += "Output.AppendLine($\"\\tInstance:\");\r\n";
+                script += $"Output.Append($\"\\t\\t [-] this = \");\r\n";
+                script += "try {\r\n";
+                script += $"\tOutput.AppendLine((Instance?.ToString() ?? \"null\"));\r\n";
+                script += "} catch (Exception ex) {\r\n";
+                script += "\tOutput.AppendLine($\"(!) Error reading instance: {ex}\");\r\n";
+                script += "}\r\n";
+            }
+            // Print arguments
+            if (numArgs != 0)
+                script += "Output.AppendLine($\"\\tArguments:\");\r\n";
+            for (int i = 0; i < numArgs; i++)
+            {
+                script += $"Output.Append($\"\\t\\t [{i}] {{Context.Parameters[{i}].Name}} = \");\r\n";
+                script += "try {\r\n";
+                script += $"\tOutput.AppendLine((Args[{i}]?.ToString() ?? \"null\"));\r\n";
+                script += "} catch (Exception ex) {\r\n";
+                script += "\tOutput.AppendLine($\"(!) Error reading parameter: {ex}\");\r\n";
+                script += "}\r\n";
             }
 
             return script;
