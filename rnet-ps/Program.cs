@@ -2,8 +2,24 @@ using RemoteNET.Internal.Extensions;
 using System.Diagnostics;
 using RemoteNET.Internal;
 using System.Net.NetworkInformation;
+using System.Reflection;
 
 const string HOLLOW_SNAPSHOT = "[No Threads Found. Possibly a Hollow Snapshot (Select parent with Diver instead)]";
+
+if (args.Length > 0 && args.Any(arg => arg is "-h" or "--help"))
+{
+    var version = Assembly.GetExecutingAssembly().GetName().Version;
+    string versionText = version is null
+        ? "unknown"
+        : $"{version.Major}.{version.Minor}.{version.Build}";
+
+    Console.WriteLine($"rnet-ps {versionText}");
+    Console.WriteLine("Lists the active processes on the current machine");
+    Console.WriteLine();
+    Console.WriteLine("Options:");
+    Console.WriteLine("  -h, --help    Show this help text");
+    return;
+}
 
 int ourPid = Process.GetCurrentProcess().Id;
 var allProcs = Process.GetProcesses();
