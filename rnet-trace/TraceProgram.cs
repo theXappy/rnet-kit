@@ -1,19 +1,21 @@
+using CommandLine;
+using Microsoft.CodeAnalysis.Scripting;
+using Pastel;
+using RemoteNET;
+using RemoteNET.Access;
+using RemoteNET.Common;
+using RemoteNET.Internal.Reflection;
+using RemotenetTrace;
+using RnetKit.Common;
+using ScubaDiver.API.Hooking;
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Drawing;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
-using CommandLine;
-using RemoteNET;
-using RemotenetTrace;
-using ScubaDiver.API.Hooking;
-using Microsoft.CodeAnalysis.Scripting;
-using System.Diagnostics;
-using Pastel;
-using RemoteNET.Common;
-using RnetKit.Common;
-using System.Drawing;
-using RemoteNET.Internal.Reflection;
-using RemoteNET.Access;
+using static Vanara.PInvoke.Kernel32;
+using static Vanara.PInvoke.Ws2_32.WSACOMPLETION.UNION;
 
 namespace QuickStart
 {
@@ -304,6 +306,7 @@ namespace QuickStart
                     Console.WriteLine($"Oops! Ex:\n{ex}");
                 }
             }
+            Console.WriteLine($"Ready");
 
             mre.WaitOne();
         }
@@ -369,62 +372,95 @@ namespace QuickStart
             // Generate unique hook for every overload - To show the right signature when invoked
             foreach (MethodBase method in methodsToHook)
             {
-                string humanizedParametersList = string.Join(", ", method.GetParameters().Select(pi => pi.ToString()));
-                string className = method.DeclaringType.FullName;
-                string methodName = method.Name;
-                string[] paramNames;
-                string[] paramTypes;
-                if (method is IRttiMethodBase rttiMethod)
+                HooksPair pair = CreateHookHandlersForMethod(app, start, method);
+                generatedHooks[method] = pair;
+            }
+            return generatedHooks;
+        }
+
+        private static HooksPair CreateHookHandlersForMethod(RemoteApp app, DateTime start, MethodBase method)
+        {
+            string humanizedParametersList = string.Join(", ", method.GetParameters().Select(pi => pi.ToString()));
+            string className = method.DeclaringType.FullName;
+            string methodName = method.Name;
+            string[] paramNames;
+            string[] paramTypes;
+            if (method is IRttiMethodBase rttiMethod)
+            {
+                // Skipping 'this'
+                paramTypes = rttiMethod.LazyParamInfos.Skip(1).Select(resolver => resolver.TypeResolver.TypeFullName).ToArray();
+                paramNames = rttiMethod.LazyParamInfos.Skip(1).Select(resolver => resolver.Name).ToArray();
+            }
+            else
+            {
+                // This one will trigger remote type resolution for every parameter type...
+                Debug.WriteLine("[@@@] SLOW paramter deconstruction!");
+                paramNames = method.GetParameters().Select(param => param.Name).ToArray();
+                paramTypes = method.GetParameters().Select(param => param.ParameterType.ToString()).ToArray();
+            }
+
+            string uniqueId = $"{className}.{methodName}`{paramTypes.Length}";
+
+            // Get Prefix hook
+            string userPreScriptCode = HandlersRepo.Get(className, method.Name, method.IsStatic, paramTypes.Length, HarmonyPatchPosition.Prefix);
+            ScriptRunner<object> userPreScriptRunner = HandlersRepo.Compile(userPreScriptCode);
+            DynamifiedHookCallback preHook = CreatePreHook(app, start, className, methodName, paramNames, paramTypes, userPreScriptRunner, uniqueId);
+
+            // Get Postfix hook
+            string userPostScriptCode = HandlersRepo.Get(className, method.Name, method.IsStatic, paramTypes.Length, HarmonyPatchPosition.Postfix);
+            ScriptRunner<object> userPostScriptRunner = HandlersRepo.Compile(userPostScriptCode);
+            DynamifiedHookCallback postHook = CreatePostHook(app, start, className, methodName, paramNames, paramTypes, userPostScriptRunner, uniqueId);
+
+            var res = new HooksPair(preHook, postHook);
+            return res;
+        }
+
+        private static DynamifiedHookCallback CreatePostHook(
+            RemoteApp app,
+            DateTime start,
+            string className,
+            string methodName,
+            string[] paramNames,
+            string[] paramTypes,
+            ScriptRunner<object> userPostScriptRunner,
+            string uniqueId)
+        {
+            DynamifiedHookCallback postHook = (HookContext context, dynamic instance, dynamic[] args, ref dynamic retValue) =>
+            {
+                var color = GetModuloColor(context.ThreadId);
+                var semiCallstack = GetSemiCallstack(context.ThreadId);
+                string prefix = new string('│', semiCallstack.Count);
+                string lastPrefix = new string('│', semiCallstack.Count - 1) + "└─ END";
+
+                // Color prefix
+                lastPrefix = lastPrefix.Pastel(color);
+
+                if (semiCallstack.TryPop(out string lastUniqueId))
                 {
-                    // Skipping 'this'
-                    paramTypes = rttiMethod.LazyParamInfos.Skip(1).Select(resolver => resolver.TypeResolver.TypeFullName).ToArray();
-                    paramNames = rttiMethod.LazyParamInfos.Skip(1).Select(resolver => resolver.Name).ToArray();
-                }
-                else
-                {
-                    // This one will trigger remote type resolution for every parameter type...
-                    Debug.WriteLine("[@@@] SLOW paramter deconstruction!");
-                    paramNames = method.GetParameters().Select(param => param.Name).ToArray();
-                    paramTypes = method.GetParameters().Select(param => param.ParameterType.ToString()).ToArray();
-                }
+                    if (lastUniqueId != uniqueId)
+                    {
+                        throw new Exception(
+                            $"ERROR: Mismatching popped method and currently exiting method. Current: {uniqueId} , Popped: {lastUniqueId}");
+                    }
 
-
-
-                var script = HandlersRepo.Get(className, method.Name, method.IsStatic, paramTypes.Length);
-                ScriptRunner<object> handlerScript = HandlersRepo.Compile(script);
-
-
-                string uniqueId = $"{className}.{methodName}`{paramTypes.Length}";
-                DynamifiedHookCallback preHook = (HookContext context, dynamic instance, dynamic[] args, ref dynamic retValue) =>
-                {
-                    var semiCallstack = GetSemiCallstack(context.ThreadId);
-                    semiCallstack.Push(uniqueId);
-                    string prefix = new string('│', semiCallstack.Count);
-                    string firstPrefix = "┌";
-                    if (semiCallstack.Count > 1)
-                        firstPrefix = new string('│', semiCallstack.Count - 2) + "├┬";
-
-                    // Color prefixes
-                    var color = GetModuloColor(context.ThreadId);
-                    firstPrefix = firstPrefix.Pastel(color);
-                    prefix = prefix.Pastel(color);
-
+                    // Invoke User Script
+                    var scriptGlobals = new HandlerGlobals()
+                    {
+                        App = app,
+                        Context = new TraceContext(context.StackTrace, start, className, methodName, paramTypes,
+                            paramNames),
+                        Instance = instance,
+                        ReturnValue = retValue,
+                        Args = args,
+                        Output = new StringBuilder()
+                    };
                     try
                     {
-                        var scriptGlobals = new HandlerGlobals()
-                        {
-                            App = app,
-                            Context = new TraceContext(context.StackTrace, start, className, methodName, paramTypes,
-                                paramNames),
-                            Instance = instance,
-                            Args = args,
-                            Output = new StringBuilder()
-                        };
-                        handlerScript(scriptGlobals);
+                        userPostScriptRunner(scriptGlobals);
 
                         StringBuilder output = scriptGlobals.Output;
                         output.Replace("\n", "\n" + prefix);
-                        output.Insert(0, firstPrefix);
+                        output.Insert(0, prefix);
                         output.AppendLine();
                         lock (_printLock)
                         {
@@ -435,56 +471,77 @@ namespace QuickStart
                             }
                             Console.Write(scriptGlobals.Output);
                         }
+                        Console.WriteLine(lastPrefix);
                     }
                     catch (Exception ex)
                     {
                         Console.WriteLine(ex);
                     }
-                };
+                }
+            };
+            return postHook;
+        }
 
-                DynamifiedHookCallback postHook = (HookContext context, dynamic instance, dynamic[] args, ref dynamic retValue) =>
+        private static DynamifiedHookCallback CreatePreHook(
+            RemoteApp app,
+            DateTime start,
+            string className,
+            string methodName,
+            string[] paramNames,
+            string[] paramTypes,
+            ScriptRunner<object> userPreScriptRunner,
+            string uniqueId)
+        {
+            DynamifiedHookCallback preHook = (HookContext context, dynamic instance, dynamic[] args, ref dynamic retValue) =>
+            {
+                ConcurrentStack<string> semiCallstack = GetSemiCallstack(context.ThreadId);
+                semiCallstack.Push(uniqueId);
+
+                // ASCII tree printing prefixes
+                string prefix = new string('│', semiCallstack.Count);
+                string firstPrefix = "┌";
+                if (semiCallstack.Count > 1)
+                    firstPrefix = new string('│', semiCallstack.Count - 2) + "├┬";
+
+                // Color prefixes
+                var color = GetModuloColor(context.ThreadId);
+                firstPrefix = firstPrefix.Pastel(color);
+                prefix = prefix.Pastel(color);
+
+                // Invoke User Script
+                var scriptGlobals = new HandlerGlobals()
                 {
-                    var color = GetModuloColor(context.ThreadId);
-                    var semiCallstack = GetSemiCallstack(context.ThreadId);
-                    string lastPrefix = new string('│', semiCallstack.Count - 1) + "└─ END";
-
-                    // Prepare RetValue print
-                    string retValueLine = null;
-                    if (retValue != null)
-                    {
-                        retValueLine = (new string('│', semiCallstack.Count)).Pastel(color) + "\tReturn Value: " + retValue;
-                    }
-
-                    // Color prefix
-                    lastPrefix = lastPrefix.Pastel(color);
-
-                    if (semiCallstack.TryPop(out string lastUniqueId))
-                    {
-                        if (lastUniqueId != uniqueId)
-                        {
-                            throw new Exception(
-                                $"ERROR: Mismatching popped method and currently exiting method. Current: {uniqueId} , Popped: {lastUniqueId}");
-                        }
-
-                        lock (_printLock)
-                        {
-                            if (_lastPrintingThreadId != context.ThreadId)
-                            {
-                                _lastPrintingThreadId = context.ThreadId;
-                                Console.WriteLine($"[TID=0x{context.ThreadId:X}]".Pastel(color));
-                            }
-
-                            if (retValueLine != null)
-                                Console.WriteLine(retValueLine);
-
-                            Console.WriteLine(lastPrefix);
-                        }
-                    }
+                    App = app,
+                    Context = new TraceContext(context.StackTrace, start, className, methodName, paramTypes,
+                        paramNames),
+                    Instance = instance,
+                    Args = args,
+                    Output = new StringBuilder()
                 };
+                try
+                {
+                    userPreScriptRunner(scriptGlobals);
 
-                generatedHooks[method] = new HooksPair(preHook, postHook);
-            }
-            return generatedHooks;
+                    StringBuilder output = scriptGlobals.Output;
+                    output.Replace("\n", "\n" + prefix);
+                    output.Insert(0, firstPrefix);
+                    output.AppendLine();
+                    lock (_printLock)
+                    {
+                        if (_lastPrintingThreadId != context.ThreadId)
+                        {
+                            _lastPrintingThreadId = context.ThreadId;
+                            Console.WriteLine($"[TID=0x{context.ThreadId:X}]".Pastel(color));
+                        }
+                        Console.Write(scriptGlobals.Output);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine(ex);
+                }
+            };
+            return preHook;
         }
 
         private static ConcurrentStack<string> GetSemiCallstack(int threadId)
