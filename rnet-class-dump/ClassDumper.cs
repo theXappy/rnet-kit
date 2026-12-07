@@ -72,7 +72,6 @@ namespace rnet_class_dump
             catch (Exception ex)
             {
                 LogError($"Error reading filters or querying types: {ex.Message}");
-                Debugger.Launch();
                 return 1;
             }
         }
